@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WeSshPlugin/WeSshPlugin.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WeSshPlugin.Tests/WeSshPlugin.Tests.csproj" />
+  </Folder>
+</Solution>

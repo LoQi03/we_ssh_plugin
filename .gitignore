@@ -1,0 +1,9 @@
+bin/
+obj/
+artifacts/
+out/
+*.user
+.vs/
+.idea/
+TestResults/
+*.wfplugin

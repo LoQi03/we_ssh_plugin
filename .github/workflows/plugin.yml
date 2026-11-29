@@ -1,0 +1,187 @@
+# Builds, tests, packs and verifies the SSH plugin; publishes it to a WorkflowEngine plugin server on a tag.
+#
+#   * Push / pull request: build + test + `wfe-plugin pack` + `verify`; the .wfplugin is uploaded as an artifact.
+#   * Tag "v<version>" (e.g. v1.0.0): the same, then `wfe-plugin push`. The tag must equal <Version> in
+#     src/WeSshPlugin/WeSshPlugin.csproj (published versions are immutable on the plugin server).
+#   * Manual run with "publish" ticked: pushes the current version (fails with 409 if it already exists).
+#
+# Setup (Settings > Secrets and variables > Actions):
+#   secret   WFE_TOKEN           PAT (classic) with read:packages and repo: restores WorkflowEngine.Abstraction from
+#                                GitHub Packages and checks out LoQi03/workflow-engine to build the wfe-plugin tool.
+#   secret   WFE_PLUGIN_API_KEY  publisher key (wfp_...) from the plugin server, scope covering "ssh".
+#   variable WFE_PLUGIN_SOURCE   plugin server base URL, e.g. https://plugins.example.com
+name: plugin
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Push the package to the plugin server'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  PROJECT: src/WeSshPlugin/WeSshPlugin.csproj
+  PLUGIN_ID: ssh
+  # The wfe-plugin tool version to use; built from this tag of LoQi03/workflow-engine when it isn't on the feed.
+  WFE_TOOL_VERSION: '1.1.0'
+  WFE_TOOL_REF: sdk-v1.1.0
+  # Read by nuget.config for the GitHub Packages feed.
+  GITHUB_USER: ${{ github.repository_owner }}
+  GITHUB_TOKEN: ${{ secrets.WFE_TOKEN || github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(dotnet msbuild "$PROJECT" -getProperty:Version)
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$version" ]]; then
+            echo "::error file=$PROJECT::Tag ${GITHUB_REF#refs/tags/} does not match <Version>$version</Version>. Bump the csproj first, then tag."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Plugin version: $version"
+
+      - name: Restore
+        run: dotnet restore WeSshPlugin.slnx
+
+      - name: Build
+        run: dotnet build WeSshPlugin.slnx -c Release --no-restore
+
+      - name: Test
+        run: dotnet test WeSshPlugin.slnx -c Release --no-build --logger "trx;LogFileName=results.trx" --results-directory TestResults
+
+      - name: Publish plugin folder
+        run: dotnet publish "$PROJECT" -c Release --no-restore -o "out/$PLUGIN_ID"
+
+      - name: Check plugin output
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la "out/$PLUGIN_ID"
+          cat "out/$PLUGIN_ID/plugin.json"
+          test -f "out/$PLUGIN_ID/WeSshPlugin.dll"
+          test -f "out/$PLUGIN_ID/icon.svg"
+          test -f "out/$PLUGIN_ID/Renci.SshNet.dll"
+          if [[ -f "out/$PLUGIN_ID/WorkflowEngine.Abstraction.dll" ]]; then
+            echo "::error::WorkflowEngine.Abstraction.dll must not ship with the plugin."
+            exit 1
+          fi
+
+      - name: Install wfe-plugin tool from the feed
+        id: tool_feed
+        continue-on-error: true
+        run: dotnet tool install --global WorkflowEngine.Plugin.Tool --version "$WFE_TOOL_VERSION" --configfile nuget.config
+
+      - name: Check out workflow-engine (to build the tool)
+        if: steps.tool_feed.outcome != 'success'
+        uses: actions/checkout@v4
+        with:
+          repository: LoQi03/workflow-engine
+          ref: ${{ env.WFE_TOOL_REF }}
+          token: ${{ secrets.WFE_TOKEN }}
+          path: .wfe
+          sparse-checkout: backend
+
+      - name: Build and install wfe-plugin tool from source
+        if: steps.tool_feed.outcome != 'success'
+        run: |
+          dotnet pack .wfe/backend/WorkflowEngine.Plugin.Tool -c Release -o .wfe-tool
+          # Installed from outside the repo so nuget.config's source mapping doesn't hide the local package.
+          cd "$RUNNER_TEMP"
+          dotnet tool install --global WorkflowEngine.Plugin.Tool --version "$WFE_TOOL_VERSION" --add-source "$GITHUB_WORKSPACE/.wfe-tool"
+
+      - name: Pack and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          wfe-plugin pack "out/$PLUGIN_ID" -o artifacts --readme README.md --changelog CHANGELOG.md
+          wfe-plugin verify "artifacts/$PLUGIN_ID.${{ steps.version.outputs.version }}.wfplugin"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wfplugin
+          path: artifacts/*.wfplugin
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: TestResults/
+          if-no-files-found: ignore
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wfplugin
+          path: artifacts
+
+      - name: Install wfe-plugin tool from the feed
+        id: tool_feed
+        continue-on-error: true
+        run: dotnet tool install --global WorkflowEngine.Plugin.Tool --version "$WFE_TOOL_VERSION" --configfile nuget.config
+
+      - name: Check out workflow-engine (to build the tool)
+        if: steps.tool_feed.outcome != 'success'
+        uses: actions/checkout@v4
+        with:
+          repository: LoQi03/workflow-engine
+          ref: ${{ env.WFE_TOOL_REF }}
+          token: ${{ secrets.WFE_TOKEN }}
+          path: .wfe
+          sparse-checkout: backend
+
+      - name: Build and install wfe-plugin tool from source
+        if: steps.tool_feed.outcome != 'success'
+        run: |
+          dotnet pack .wfe/backend/WorkflowEngine.Plugin.Tool -c Release -o .wfe-tool
+          # Installed from outside the repo so nuget.config's source mapping doesn't hide the local package.
+          cd "$RUNNER_TEMP"
+          dotnet tool install --global WorkflowEngine.Plugin.Tool --version "$WFE_TOOL_VERSION" --add-source "$GITHUB_WORKSPACE/.wfe-tool"
+
+      - name: Push to plugin server
+        env:
+          WFE_PLUGIN_SOURCE: ${{ vars.WFE_PLUGIN_SOURCE }}
+          WFE_PLUGIN_API_KEY: ${{ secrets.WFE_PLUGIN_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$WFE_PLUGIN_SOURCE" || -z "$WFE_PLUGIN_API_KEY" ]]; then
+            echo "::error::Set the WFE_PLUGIN_SOURCE variable and the WFE_PLUGIN_API_KEY secret (see the top of this file)."
+            exit 1
+          fi
+          wfe-plugin push "artifacts/$PLUGIN_ID.${{ needs.build.outputs.version }}.wfplugin"

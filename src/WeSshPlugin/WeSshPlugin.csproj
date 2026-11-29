@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>WeSshPlugin</RootNamespace>
+
+    <!-- Plugin identity. plugin.json is generated from these on build/publish by the WorkflowEngine.Abstraction
+         package's buildTransitive targets - don't add a hand-written one. -->
+    <WorkflowEnginePluginName>ssh</WorkflowEnginePluginName>
+    <Version>1.0.0</Version>
+    <Authors>LoQi03</Authors>
+
+    <!-- Catalog metadata (plugin.json manifest v2). Every handler's Type must be listed here and start with "ssh-". -->
+    <WorkflowEnginePluginElementTypes>ssh-run-command</WorkflowEnginePluginElementTypes>
+    <Description>Run shell commands on a remote server over SSH, with host key pinning, password or private key authentication, timeouts and output limits.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageTags>ssh;shell;command;remote;server;devops</PackageTags>
+    <PackageProjectUrl>https://github.com/LoQi03/we_ssh_plugin</PackageProjectUrl>
+    <WorkflowEnginePluginIcon>terminal</WorkflowEnginePluginIcon>
+    <WorkflowEnginePluginIconFile>icon.svg</WorkflowEnginePluginIconFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ExcludeAssets="runtime" is required: the host provides WorkflowEngine.Abstraction.dll at runtime. The version
+         here becomes plugin.json's minAbstractionVersion, so keep it at the oldest SDK this plugin needs. -->
+    <PackageReference Include="WorkflowEngine.Abstraction" Version="1.1.0" ExcludeAssets="runtime" />
+    <!-- SSH.NET and its dependencies ship in the plugin folder; the host loads each plugin in its own load context. -->
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="WeSshPlugin.Tests" />
+  </ItemGroup>
+
+  <!-- An outdated or stale WorkflowEngine.Abstraction package (without its buildTransitive targets) silently
+       produces a plugin without plugin.json. Fail loudly instead. -->
+  <Target Name="WeSshCheckManifest" AfterTargets="Publish">
+    <Error Condition="!Exists('$(PublishDir)plugin.json')"
+           Text="plugin.json was not generated in $(PublishDir). The restored WorkflowEngine.Abstraction package has no plugin build targets: clear it from the NuGet cache (~/.nuget/packages/workflowengine.abstraction) and restore again." />
+  </Target>
+
+</Project>
